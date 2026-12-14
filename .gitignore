@@ -36,3 +36,15 @@ temp/
 # Large or generated data files (optional)
 # Uncomment the line below if you prefer not to track exported CSVs on GitHub:
 # data/cleaned_salary_data.csv
+# Testing / tooling
+.pytest_cache/
+.ruff_cache/
+
+# Private working files (never publish)
+prompts_e_respostas/
+diversos/
+checkpoint*.md
+CLAUDE.md
+AGENTS.md
+CV_*.md
+estrutura_*.md
