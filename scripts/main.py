@@ -5,32 +5,14 @@ from pathlib import Path
 from csv import DictReader, DictWriter
 from collections import defaultdict
 
-# Paths
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_PATH = BASE_DIR / 'data'
-
-# ============================================
-# CONSTANTS & LOOKUP MAPPINGS
-# ============================================
-EDUCATION_MAP = {
-    "high school": "High School",
-    "bachelor's": "Bachelor's",
-    "bachelor's degree": "Bachelor's",
-    "master's": "Master's",
-    "master's degree": "Master's",
-    "phd": "PhD",
-    "": "NR" # Maps empty strings to 'NR' (Not Reported)
-}
-# Custom display orders for report formatting
-EDUCATION_ORDER = ["High School", "Bachelor's", "Master's", "PhD", "NR"]
-GENDER_ORDER = ['Female', 'Male', 'Other']
+from config import RAW_CSV, PURE_PYTHON_CSV, EDUCATION_MAP, EDUCATION_ORDER, GENDER_ORDER, SALARY_THRESHOLD
 
 # ============================================
 # DATA AUDITING & CLEANING FUNCTIONS
 # ============================================
-def find_anomalous_salaries(data: list[dict], threshold: float = 10000.0) -> list[dict]:
+def find_anomalous_salaries(data: list[dict], threshold: float = SALARY_THRESHOLD) -> list[dict]:
     """
-    Audits a 'Salary' column searching for anomalous values (Anual Salary < 10,000)
+    Audits a 'Salary' column searching for anomalous values (Annual Salary < 10,000)
     """
     anomalous_salaries = []
     for row in data:
@@ -63,8 +45,10 @@ def clean_row(row: dict) -> dict | None:
     """
     try:
         raw_edu = row['Education Level'].strip().lower()
-        standardized_edu = EDUCATION_MAP.get(raw_edu, row['Education Level'].strip())
-        if float(row['Salary']) < 10000.0:
+        standardized_edu = EDUCATION_MAP.get(raw_edu)
+        if standardized_edu is None:
+            return None  # Missing or unknown education level (same rule as pandas_pipeline.py)
+        if float(row['Salary']) < SALARY_THRESHOLD:
             return None
         cleaned = {
             'Age': int(float(row['Age'])),
@@ -110,7 +94,7 @@ def calculate_mean_salary(data: list[dict]) -> float:
 def calculate_salary_by_dimension(data: list[dict], dimension_key: str) -> dict[str, float]:
     """
     Calculates average salary grouped by a category (e.g., 'Education Level' or 'Gender').
-    Returns a dictionary mapping each category name to irs rounded average salary.
+    Returns a dictionary mapping each category name to its rounded average salary.
     """
     totals = defaultdict(float)
     counts = defaultdict(int)
@@ -138,11 +122,11 @@ def find_salary_extrema(data: list[dict]) -> tuple[dict, dict]:
 # ============================================
 # EXECUTIVE REPORTING FUNCTION
 # ============================================
-def generate_executive_summary(cleaned_data: list[dict], dirt_data: list[dict]):
+def generate_executive_summary(cleaned_data: list[dict], dirt_data: list[dict], duplicate_data: list[dict]):
     """
     Prints a formatted Executive Compensation Summary Report incorporating pipeline health, demographic benchmarks, and compensation extrema.
     """
-    total_records = len(cleaned_data) + len(dirt_data)
+    total_records = len(cleaned_data) + len(dirt_data) + len(duplicate_data)
     mean_overall = calculate_mean_salary(cleaned_data)
 
     print("")
@@ -155,7 +139,8 @@ def generate_executive_summary(cleaned_data: list[dict], dirt_data: list[dict]):
     print(f"    · Total Processed Records   :   {total_records:,}")
     print(f"    · Validated Clean Records   :   {len(cleaned_data):,} ({len(cleaned_data) / total_records:.1%})")
     print(f"    · Quarantined (Dirt) Rows   :   {len(dirt_data):,} ({len(dirt_data) / total_records:.1%})")
-    print(f"    · Portefolio Mean Salary    :   ${mean_overall:>11,.2f}")
+    print(f"    · Duplicate Rows Removed    :   {len(duplicate_data):,} ({len(duplicate_data) / total_records:.1%})")
+    print(f"    · Portfolio Mean Salary     :   ${mean_overall:>11,.2f}")
 
     # 2. Education Benchmarks
     print("\n[ COMPENSATION BY EDUCATION LEVEL ]")
@@ -181,7 +166,7 @@ def generate_executive_summary(cleaned_data: list[dict], dirt_data: list[dict]):
         if role in junior_means:
             print(f"    · {role:<22}    :   ${junior_means[role]:>11,.2f}")
 
-    # 5. Compensaition Extrema
+    # 5. Compensation Extrema
     print("\n[ SALARY EXTREMA HIGHLIGHTS ]")
     top_emp, bot_emp = find_salary_extrema(cleaned_data)
     print(f"    · Top Earner    :   {top_emp['Job Title']} (${top_emp['Salary']:,.2f} | {top_emp['Years of Experience']} yrs exp | {top_emp['Education Level']})")
@@ -193,21 +178,33 @@ def generate_executive_summary(cleaned_data: list[dict], dirt_data: list[dict]):
 # ============================================
 SHOW_AUDITS = False # Set to True whenever you want quick column inspections
 
-if __name__ == '__main__':
-    # 1. Ingest and Sanitize Raw CSV Data
-    with open(DATA_PATH / 'Salary_Data.csv', encoding = 'utf-8-sig') as df:
-        reader = DictReader(df)
-        raw_data = []
-        cleaned_data = []
-        dirt_data = []
+def split_records(rows) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """
+    Cleans each raw row and splits the records into (raw, cleaned, dirt, duplicates).
+    Duplicates are compared after normalization, so spelling variants are also caught.
+    """
+    raw_data, cleaned_data, dirt_data, duplicate_data = [], [], [], []
+    seen_records = set()
 
-        for row in reader:
-            raw_data.append(row)
-            current_row = clean_row(row)
-            if current_row is not None:
-                cleaned_data.append(current_row)
-            else:
-                dirt_data.append(row)
+    for row in rows:
+        raw_data.append(row)
+        current_row = clean_row(row)
+        if current_row is None:
+            dirt_data.append(row)
+            continue
+        record_key = tuple(current_row.values())
+        if record_key in seen_records:
+            duplicate_data.append(row)
+            continue
+        seen_records.add(record_key)
+        cleaned_data.append(current_row)
+
+    return raw_data, cleaned_data, dirt_data, duplicate_data
+
+def main() -> None:
+    # 1. Ingest and Sanitize Raw CSV Data
+    with open(RAW_CSV, encoding = 'utf-8-sig') as f:
+        raw_data, cleaned_data, dirt_data, duplicate_data = split_records(DictReader(f))
 
     # 2. Optional Debug Audits
     if SHOW_AUDITS:
@@ -215,9 +212,12 @@ if __name__ == '__main__':
         print(f"\nTop 5 Job Titles out of {len(job_audit)} unique titles:")
         for title, qty in list(job_audit.items())[0:5]:
             print(f" - {title}: {qty} employees")
-    
+
     # 3. Generate Final Execution Summary Report
-    generate_executive_summary(cleaned_data, dirt_data)
+    generate_executive_summary(cleaned_data, dirt_data, duplicate_data)
 
     # 4. Export sanitized records to a new CSV file
-    export_clean_data(cleaned_data, DATA_PATH / 'cleaned-salary-data.csv')
+    export_clean_data(cleaned_data, PURE_PYTHON_CSV)
+
+if __name__ == '__main__':
+    main()
